@@ -25,6 +25,15 @@ class CreditLimitError(WorkflowError):
     """Approval would push the customer above their credit limit."""
 
 
+def begin_write(conn) -> None:
+    """Take SQLite's write lock *before* reading anything the decision depends on.
+    Without this, two requests can both pass the credit check (or both apply a payment) against the same
+    stale numbers. BEGIN IMMEDIATE makes the second request wait, then re-read fresh data.
+    On PostgreSQL the equivalent is SELECT ... FOR UPDATE on the customer / invoice row."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
 def audit(conn, entity, entity_id, action, actor):
     conn.execute("INSERT INTO audit_log(entity, entity_id, action, actor) VALUES (?,?,?,?)",
                  (entity, entity_id, action, actor))
@@ -38,6 +47,7 @@ def get_order(conn, order_id):
 
 
 def transition(conn, order_id: int, new_status: str, actor: str) -> None:
+    begin_write(conn)
     order = get_order(conn, order_id)
     if new_status not in TRANSITIONS[order["status"]]:
         raise WorkflowError(f"cannot move order {order['order_no']} from {order['status']} to {new_status}")
@@ -62,6 +72,7 @@ def open_ar_paise(conn, customer_id: int) -> int:
 def approve(conn, order_id: int, actor: str, today: date | None = None) -> dict:
     """Approve a draft order. Automation: credit check, then auto-invoice + outbound event."""
     today = today or date.today()
+    begin_write(conn)  # lock first: the credit check below must see every concurrent approval
     order = get_order(conn, order_id)
     if order["status"] != "draft":
         raise WorkflowError(f"only draft orders can be approved (order is {order['status']})")
@@ -96,6 +107,7 @@ def auto_invoice(conn, order_id: int, actor: str, invoice_date: date) -> dict:
 def apply_payment(conn, invoice_no: str, amount_paise: int, external_ref: str, paid_at: str,
                   actor: str) -> dict:
     """Idempotent on external_ref: the same payment notification twice is recorded once."""
+    begin_write(conn)  # serialises concurrent payments so the balance check cannot be raced
     existing = conn.execute("SELECT * FROM payments WHERE external_ref=?", (external_ref,)).fetchone()
     if existing:
         return {"duplicate": True, "payment_id": existing["id"]}

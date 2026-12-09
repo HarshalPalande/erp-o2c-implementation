@@ -4,7 +4,7 @@ Use one copy per customer per environment (dev → UAT → prod). Each item has 
 
 ## 1. Before
 - [ ] Requirements and acceptance criteria signed off (`docs/requirements.md`)
-- [ ] Environment variables set: `ERP_DB`, `ERP_OUTBOUND_SECRET`, `ERP_INBOUND_SECRET`, `ERP_ADMIN_KEY`, `ERP_SALES_KEY`, `ERP_FINANCE_KEY`, `ERP_LOG_FILE` (never reuse demo keys outside dev)
+- [ ] Environment variables set: `ERP_DB`, `ERP_OUTBOUND_SECRET`, `ERP_INBOUND_SECRET`, `ERP_ADMIN_KEY`, `ERP_SALES_KEY`, `ERP_FINANCE_KEY`, `ERP_LOG_FILE`, `ERP_ACCOUNTING_URL`, and **`ERP_ENV=production`** (the app refuses to start in production with demo keys or default secrets; never reuse demo keys outside dev)
 - [ ] Webhook secrets exchanged with the payment gateway and accounting system over a secure channel
 - [ ] Accounting endpoint URL confirmed and reachable from the server
 - [ ] Legacy export received; file names and columns match `scripts/migrate_legacy.py`
@@ -18,6 +18,8 @@ Use one copy per customer per environment (dev → UAT → prod). Each item has 
 - [ ] Run `scripts/dq_check.py` → exit code 0
 - [ ] `python -m pytest -q` → all pass
 - [ ] Start API: `uvicorn app.main:app --host 0.0.0.0 --port 8000`; `GET /health` returns ok
+- [ ] Start the outbox worker: `python scripts/dispatcher.py --interval 5` (without it, events queue but never leave); confirm `webhook_outbox.pending` drains
+- [ ] New customer? `scripts/onboard_customer.sh <name> <export_dir>`: review `reports/<name>/mapping_report.md`, record confirmations in `customers/<name>/overrides.json`, rerun until reconciliation shows ₹0.00 unexplained
 
 ## 3. Verify (smoke test in the target environment)
 - [ ] Create → approve → invoice one test order; confirm invoice arrives in accounting (check `webhook_outbox.status = 'delivered'`)

@@ -1,0 +1,407 @@
+{
+  "threshold": 0.65,
+  "llm_hook": "skipped (no key)",
+  "files": {
+    "legacy_customers.csv": {
+      "entity": "customers",
+      "entity_confidence": 0.811,
+      "columns": {
+        "Party Code": {
+          "target": "code",
+          "confidence": 0.691,
+          "name_score": 0.437,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "C001",
+            "C002",
+            "C003"
+          ],
+          "alternatives": [
+            {
+              "target": "name",
+              "confidence": 0.294
+            },
+            {
+              "target": "credit_limit",
+              "confidence": 0.05
+            }
+          ],
+          "status": "auto"
+        },
+        "Party Name": {
+          "target": "name",
+          "confidence": 0.794,
+          "name_score": 0.626,
+          "profile_score": 1.0,
+          "profile": "text",
+          "examples": [
+            "AURANGABAD MART 5",
+            "Aurangabad Agencies 20",
+            "Aurangabad Distributors 10"
+          ],
+          "alternatives": [
+            {
+              "target": "code",
+              "confidence": 0.217
+            },
+            {
+              "target": "credit_limit",
+              "confidence": 0.057
+            }
+          ],
+          "status": "auto"
+        },
+        "Credit Limit (Rs)": {
+          "target": "credit_limit",
+          "confidence": 0.949,
+          "name_score": 0.908,
+          "profile_score": 1.0,
+          "profile": "money",
+          "examples": [
+            "1000000.00",
+            "1500000.00",
+            "300000.00"
+          ],
+          "alternatives": [
+            {
+              "target": "code",
+              "confidence": 0.071
+            },
+            {
+              "target": "name",
+              "confidence": 0.039
+            }
+          ],
+          "status": "auto"
+        }
+      }
+    },
+    "legacy_order_lines.csv": {
+      "entity": "order_lines",
+      "entity_confidence": 0.622,
+      "columns": {
+        "Doc No": {
+          "target": "order_no",
+          "confidence": 0.637,
+          "name_score": 0.339,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "ORD-10001",
+            "ORD-10002",
+            "ORD-10003"
+          ],
+          "alternatives": [
+            {
+              "target": "sku",
+              "confidence": 0.576
+            },
+            {
+              "target": "unit_price",
+              "confidence": 0.041
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "order_no"
+        },
+        "Material No": {
+          "target": "sku",
+          "confidence": 0.56,
+          "name_score": 0.201,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "P-1001",
+            "P-1002",
+            "P-1003"
+          ],
+          "alternatives": [
+            {
+              "target": "order_no",
+              "confidence": 0.596
+            },
+            {
+              "target": "unit_price",
+              "confidence": 0.072
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "sku"
+        },
+        "Order Qty": {
+          "target": "qty",
+          "confidence": 0.724,
+          "name_score": 0.498,
+          "profile_score": 1.0,
+          "profile": "int",
+          "examples": [
+            "-3",
+            "1",
+            "10"
+          ],
+          "alternatives": [
+            {
+              "target": "unit_price",
+              "confidence": 0.411
+            },
+            {
+              "target": "order_no",
+              "confidence": 0.354
+            }
+          ],
+          "status": "auto"
+        },
+        "Rate": {
+          "target": "unit_price",
+          "confidence": 0.567,
+          "name_score": 0.213,
+          "profile_score": 1.0,
+          "profile": "money",
+          "examples": [
+            "100.00",
+            "1081.93",
+            "1107.95"
+          ],
+          "alternatives": [
+            {
+              "target": "qty",
+              "confidence": 0.228
+            },
+            {
+              "target": "order_no",
+              "confidence": 0.049
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "unit_price"
+        }
+      }
+    },
+    "legacy_orders.csv": {
+      "entity": "orders",
+      "entity_confidence": 0.702,
+      "columns": {
+        "Doc No": {
+          "target": "order_no",
+          "confidence": 0.643,
+          "name_score": 0.352,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "ORD-10001",
+            "ORD-10002",
+            "ORD-10003"
+          ],
+          "alternatives": [
+            {
+              "target": "customer_code",
+              "confidence": 0.579
+            },
+            {
+              "target": "order_date",
+              "confidence": 0.061
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "order_no"
+        },
+        "Party Code": {
+          "target": "customer_code",
+          "confidence": 0.595,
+          "name_score": 0.263,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "C001",
+            "C002",
+            "C003"
+          ],
+          "alternatives": [
+            {
+              "target": "order_no",
+              "confidence": 0.498
+            },
+            {
+              "target": "paid_date",
+              "confidence": 0.131
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "customer_code"
+        },
+        "Doc Date": {
+          "target": "order_date",
+          "confidence": 0.728,
+          "name_score": 0.506,
+          "profile_score": 1.0,
+          "profile": "date",
+          "examples": [
+            "00-00-0000",
+            "01-Nov-2026",
+            "01/03/2025"
+          ],
+          "alternatives": [
+            {
+              "target": "paid_date",
+              "confidence": 0.688
+            },
+            {
+              "target": "order_no",
+              "confidence": 0.094
+            }
+          ],
+          "status": "auto"
+        },
+        "Doc Status": {
+          "target": "status",
+          "confidence": 0.919,
+          "name_score": 0.853,
+          "profile_score": 1.0,
+          "profile": "status",
+          "examples": [
+            "CANCELLED",
+            "Cancelled",
+            "INVOICED"
+          ],
+          "alternatives": [
+            {
+              "target": "order_no",
+              "confidence": 0.074
+            },
+            {
+              "target": "order_date",
+              "confidence": 0.073
+            }
+          ],
+          "status": "auto"
+        },
+        "Net Value": {
+          "target": "total",
+          "confidence": 0.658,
+          "name_score": 0.377,
+          "profile_score": 1.0,
+          "profile": "money",
+          "examples": [
+            "#VALUE!",
+            "--",
+            "100352.90"
+          ],
+          "alternatives": [
+            {
+              "target": "status",
+              "confidence": 0.071
+            },
+            {
+              "target": "order_date",
+              "confidence": 0.064
+            }
+          ],
+          "status": "auto"
+        },
+        "Receipt Date": {
+          "target": "paid_date",
+          "confidence": 0.67,
+          "name_score": 0.401,
+          "profile_score": 1.0,
+          "profile": "date",
+          "examples": [
+            "2025-01-12",
+            "2025-01-30",
+            "2025-02-01"
+          ],
+          "alternatives": [
+            {
+              "target": "order_date",
+              "confidence": 0.727
+            },
+            {
+              "target": "status",
+              "confidence": 0.1
+            }
+          ],
+          "status": "auto"
+        }
+      }
+    },
+    "legacy_products.csv": {
+      "entity": "products",
+      "entity_confidence": 0.582,
+      "columns": {
+        "Material No": {
+          "target": "sku",
+          "confidence": 0.552,
+          "name_score": 0.186,
+          "profile_score": 1.0,
+          "profile": "code",
+          "examples": [
+            "P-1001",
+            "P-1002",
+            "P-1003"
+          ],
+          "alternatives": [
+            {
+              "target": "name",
+              "confidence": 0.192
+            },
+            {
+              "target": "unit_price",
+              "confidence": 0.056
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "sku"
+        },
+        "Material Description": {
+          "target": "name",
+          "confidence": 0.673,
+          "name_score": 0.406,
+          "profile_score": 1.0,
+          "profile": "text",
+          "examples": [
+            "Atta 10kg",
+            "Basmati Rice 25kg",
+            "Besan 30kg"
+          ],
+          "alternatives": [
+            {
+              "target": "sku",
+              "confidence": 0.211
+            },
+            {
+              "target": "unit_price",
+              "confidence": 0.048
+            }
+          ],
+          "status": "auto"
+        },
+        "Std Rate": {
+          "target": "unit_price",
+          "confidence": 0.522,
+          "name_score": 0.13,
+          "profile_score": 1.0,
+          "profile": "money",
+          "examples": [
+            "1081.93",
+            "2206.12",
+            "2634.04"
+          ],
+          "alternatives": [
+            {
+              "target": "sku",
+              "confidence": 0.063
+            },
+            {
+              "target": "name",
+              "confidence": 0.058
+            }
+          ],
+          "status": "reviewed",
+          "proposed_target": "unit_price"
+        }
+      }
+    }
+  },
+  "needs_review": 0,
+  "reviewed": 7
+}

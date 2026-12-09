@@ -1,0 +1,6 @@
+{
+  "legacy_customers.csv": {},
+  "legacy_products.csv": {"Material No": "sku", "Std Rate": "unit_price"},
+  "legacy_orders.csv": {"Doc No": "order_no", "Party Code": "customer_code"},
+  "legacy_order_lines.csv": {"Doc No": "order_no", "Material No": "sku", "Rate": "unit_price"}
+}

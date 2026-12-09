@@ -5,3 +5,5 @@ __pycache__/
 data/*.db
 data/*.jsonl
 data/legacy/
+data/customer_b/
+reports/customer_b/

@@ -10,9 +10,11 @@ from pydantic import BaseModel, Field
 from . import workflow
 from .db import ROOT, connect, init_db, to_paise
 from .integrations import inbound_secret, outbound_secret, verify
+from .config import assert_production_config
 from .logging_util import get_logger, log
 
 logger = get_logger("erp.api")
+assert_production_config()  # refuses to start in ERP_ENV=production with demo keys or default secrets
 app = FastAPI(title="ERP O2C Implementation", version="1.0.0")
 app.state.mock_received = {}      # mock accounting system: idempotency_key -> body
 app.state.mock_fail_next = 0      # make the mock return 503 N times (to demo retries)
@@ -147,17 +149,21 @@ def order_view(conn, order_id: int) -> dict:
 
 @app.post("/orders", status_code=201)
 def create_order(body: OrderIn, user=Depends(require("sales", "admin")), conn=Depends(get_conn)):
+    workflow.begin_write(conn)  # order numbers are allocated under the write lock, so they cannot collide
     cust = conn.execute("SELECT id FROM customers WHERE code=?", (body.customer_code.strip().upper(),)).fetchone()
     if cust is None:
+        conn.rollback()
         raise HTTPException(422, "unknown customer_code")
     priced = []
     for line in body.lines:
         p = conn.execute("SELECT id, unit_price_paise FROM products WHERE sku=?",
                          (line.sku.strip().upper(),)).fetchone()
         if p is None:
+            conn.rollback()
             raise HTTPException(422, f"unknown sku {line.sku}")
         priced.append((p["id"], line.qty, p["unit_price_paise"], line.qty * p["unit_price_paise"]))
-    next_no = conn.execute("SELECT COUNT(*) FROM sales_orders WHERE source='app'").fetchone()[0] + 1
+    next_no = conn.execute("SELECT COALESCE(MAX(CAST(SUBSTR(order_no, 4) AS INTEGER)), 0) + 1 "
+                           "FROM sales_orders WHERE order_no LIKE 'SO-%'").fetchone()[0]
     cur = conn.execute(
         "INSERT INTO sales_orders(order_no, customer_id, order_date, total_paise, created_by) VALUES (?,?,?,?,?)",
         (f"SO-{next_no:06d}", cust["id"], date.today().isoformat(), sum(x[3] for x in priced), user["username"]))

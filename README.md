@@ -1,7 +1,7 @@
 # ERP Order-to-Cash Implementation
 
 [![CI](https://github.com/HarshalPalande/erp-o2c-implementation/actions/workflows/ci.yml/badge.svg)](https://github.com/HarshalPalande/erp-o2c-implementation/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.11%2B-blue) ![Tests](https://img.shields.io/badge/tests-70%20passing-brightgreen) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue) ![Tests](https://img.shields.io/badge/tests-81%20passing-brightgreen) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 An end-to-end **Order-to-Cash (O2C)** implementation for a fictional FMCG distributor in Pune, built the way an
 implementation engineer would deliver it to a customer: data model, workflow automation, roles and permissions,
@@ -33,7 +33,7 @@ The request was "an invoicing screen"; the real problem is cash, so v1 covers th
 ## Results (from the last `./run_all.sh`)
 | Area | Result |
 |---|---|
-| Automated tests | **70 passed** (functional, integration, mapper, migration, data quality, observability, incidents) |
+| Automated tests | **81 passed** (functional, integration, mapper, migration, data quality, observability, incidents, concurrency, second customer) |
 | AI field mapper | **16/16** legacy columns mapped to the right target field; **3** below the 0.65 confidence threshold were flagged for review (and confirmed in `config/mapping_overrides.json`); LLM hook skipped (no key) |
 | Anomaly flags | **9** order totals flagged by z-score / IQR for review (warnings, not failures) |
 | Legacy migration | **418** order rows read → **15** exact duplicates removed, **377** loaded, **26** rejected with reasons |
@@ -42,6 +42,11 @@ The request was "an invoicing screen"; the real problem is cash, so v1 covers th
 | Data quality | **16/16** checks pass (nulls, FK integrity, negative amounts, totals, invoice/payment consistency) |
 | UAT walkthrough | **9/9** steps pass (RBAC, credit block, auto-invoice, webhook retry → delivered on attempt 3, forged signature rejected, idempotent payment) |
 | Reports | AR ageing (50 open invoices), revenue vs collections by month, top 10 customers, DSO ≈ 144 days |
+| Concurrency | Review found two simultaneous approvals could both pass the credit check. Fixed with a write lock; regression tests **fail without the fix** and pass with it |
+| Second customer | Different ERP export layout onboarded with **0 code changes**: 9 of 16 columns auto-mapped, 7 confirmed by a human, identical reconciliation (377 loaded, 5/5 checks) |
+| Performance | Reports measured at 50k and 500k invoiced orders (`scripts/perf_check.py`): 24-56 ms and 253-1,464 ms; see [`docs/design_decisions.md`](docs/design_decisions.md) |
+
+**About DSO ≈ 144 days:** open AR ÷ last-90-day revenue × 90. The synthetic data leaves many old invoices unpaid (45% of open AR is 90+ days past due). On real data I would first check unmatched payments, credit notes and disputes before calling it a collections problem ([details](docs/design_decisions.md)).
 
 Full report: [`reports/reconciliation.md`](reports/reconciliation.md). Dashboard: [`reports/dashboard.html`](reports/dashboard.html).
 
@@ -202,6 +207,24 @@ amounts (`#VALUE!`), unknown customers, orphan lines, unknown SKUs, negative qua
 match their lines. `scripts/migrate_legacy.py` cleans and loads it, and proves the result with control totals.
 The migrated total is **re-read from the database**, not taken from the ETL's own counters.
 
+## Correctness under concurrency
+Approvals, payments and order numbering take SQLite's write lock (`BEGIN IMMEDIATE`) **before** reading the data they decide on.
+A review of my own code found that two simultaneous approvals could both pass the credit check and invoice ₹1,200 against a
+₹1,000 limit. `tests/test_concurrency_and_config.py` reproduces this (it fails with the lock removed) and also covers
+duplicate order numbers and overpayment races. On PostgreSQL the same idea is `SELECT ... FOR UPDATE`.
+`ERP_ENV=production` makes the app refuse to start with demo keys or default secrets (`app/config.py`).
+
+## Outbound events need a worker
+The API only queues events in the outbox (same transaction as the invoice). `scripts/dispatcher.py` delivers them with
+retries and dead letters, so a slow receiver never slows an approval. `docker-compose.yml` runs the API and the worker together.
+
+## Second customer, same pipeline
+`scripts/make_customer_b.py` rewrites the export in another ERP's vocabulary (`Party Code`, `Doc Date`, `Net Value`...).
+`scripts/onboard_customer.sh customer_b data/customer_b` maps, blocks on low-confidence columns, migrates, reconciles and runs
+the data-quality gate into its own database and `reports/customer_b/`. Without the 7 confirmations in
+`customers/customer_b/overrides.json` it refuses to load. [`docs/platform_gaps.md`](docs/platform_gaps.md) lists what this
+build suggests a platform should provide natively; [`docs/project_plan.md`](docs/project_plan.md) has the plan, risks and a sample status update.
+
 ## Observability
 `GET /health` (database ok, pending outbox, dead letters; `degraded` if any dead letters) and `GET /metrics` (admin/finance key):
 webhook delivered/pending/dead/retries, dead-letter total, orders by status, payments, open AR, last migration run.
@@ -217,6 +240,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./run_all.sh                                   # everything, end to end
 .venv/bin/uvicorn app.main:app --reload        # API at http://127.0.0.1:8000/docs
 .venv/bin/python scripts/dq_check.py --json    # data-quality gate on its own
+docker compose up --build                      # API + outbox worker
 ```
 Demo API keys: `admin-demo-key`, `sales-demo-key`, `finance-demo-key` (override with env vars; see the checklist).
 
@@ -224,12 +248,15 @@ Demo API keys: `admin-demo-key`, `sales-demo-key`, `finance-demo-key` (override 
 ```
 app/            FastAPI app, workflow engine, integrations, JSON logging, DB helpers
 schema.sql      relational schema with constraints and indexes
-scripts/        generate_legacy, ai_field_mapper, migrate_legacy (+ reconciliation), dq_check (+ anomaly flags), build_reports, demo_workflow
+scripts/        generate_legacy, ai_field_mapper, migrate_legacy (+ reconciliation), dq_check (+ anomaly flags), build_reports, demo_workflow,
+                dispatcher (outbox worker), onboard_customer.sh + make_customer_b (2nd customer), perf_check
 config/         mapping_overrides.json (human review decisions for low-confidence mappings)
+customers/      per-customer mapping confirmations (customer_b)
 .github/        workflows/ci.yml
 reports/        *.sql reports, reconciliation.md, mapping_spec.json, mapping_report.md, dashboard.png/html, test_results.txt
-tests/          70 pytest tests
-docs/           requirements.md, test_plan.md (UAT cases), deployment_checklist.md, runbook.md
+tests/          81 pytest tests
+docs/           requirements.md, test_plan.md, deployment_checklist.md, runbook.md, design_decisions.md, platform_gaps.md, project_plan.md
+Dockerfile, docker-compose.yml   API + outbox worker
 run_all.sh      one-command pipeline
 ```
 
