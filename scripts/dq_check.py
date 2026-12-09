@@ -30,6 +30,28 @@ CHECKS = [
 ]
 
 
+def anomaly_flags(conn, z_cut: float = 3.0) -> list[dict]:
+    """Statistical anomaly flags on order totals: |z| > z_cut OR outside Tukey fences (1.5 x IQR) after a
+    log transform (order values are right-skewed). Flags are warnings for human review, not failures."""
+    import math
+    import statistics
+    rows = conn.execute("SELECT o.order_no, c.code, o.total_paise FROM sales_orders o JOIN customers c ON c.id=o.customer_id"
+                        " WHERE o.total_paise > 0").fetchall()
+    if len(rows) < 8:
+        return []
+    logs = [math.log(r[2]) for r in rows]
+    mean, sd = statistics.fmean(logs), statistics.pstdev(logs) or 1.0
+    q1, _, q3 = statistics.quantiles(logs, n=4)
+    lo, hi = q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)
+    out = []
+    for (no, cust, paise), lg in zip(rows, logs):
+        z = (lg - mean) / sd
+        if abs(z) > z_cut or lg < lo or lg > hi:
+            out.append({"order_no": no, "customer": cust, "total": paise / 100, "z_score": round(z, 2),
+                        "reason": "z-score" if abs(z) > z_cut else "IQR fence"})
+    return out
+
+
 def run_checks(conn) -> list[dict]:
     conn.execute("PRAGMA foreign_keys=OFF")  # so FK checks can see bad rows if any were forced in
     return [{"check": name, "failures": conn.execute(sql).fetchone()[0]} for name, sql in CHECKS]
@@ -42,12 +64,17 @@ def main() -> int:
     a = ap.parse_args()
     results = run_checks(connect(a.db))
     failed = [r for r in results if r["failures"]]
+    anomalies = anomaly_flags(connect(a.db))
     if a.json:
-        print(json.dumps({"passed": len(results) - len(failed), "total": len(results), "results": results}, indent=2))
+        print(json.dumps({"passed": len(results) - len(failed), "total": len(results), "results": results,
+                          "anomaly_flags": anomalies}, indent=2))
     else:
         for r in results:
             print(f"[{'PASS' if not r['failures'] else 'FAIL'}] {r['check']}" + (f"  ({r['failures']} rows)" if r["failures"] else ""))
         print(f"\n{len(results) - len(failed)}/{len(results)} data-quality checks passed")
+        print(f"{len(anomalies)} statistical anomaly flag(s) on order totals (z-score / IQR, for review, not failures)")
+        for an in anomalies[:5]:
+            print(f"  FLAG {an['order_no']} {an['customer']} total {an['total']:,.2f} z={an['z_score']} ({an['reason']})")
     return 1 if failed else 0
 
 

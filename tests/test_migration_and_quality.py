@@ -1,9 +1,11 @@
 """Migration, reconciliation, data-quality and report tests on the seeded legacy export."""
+import json
 from pathlib import Path
 
 import pytest
 
 from app.db import connect
+ROOT = Path(__file__).resolve().parent.parent
 from scripts.build_reports import run as run_reports
 from scripts.dq_check import run_checks
 from scripts.generate_legacy import generate
@@ -15,7 +17,8 @@ def migrated(tmp_path_factory):
     d = tmp_path_factory.mktemp("mig")
     generate(d / "legacy", seed=42)
     conn = connect(str(d / "m.db"))
-    summary = migrate(d / "legacy", conn, d / "recon.md")
+    ov = json.loads((ROOT / "config" / "mapping_overrides.json").read_text())
+    summary = migrate(d / "legacy", conn, d / "recon.md", overrides=ov)
     yield conn, summary, d
     conn.close()
 
@@ -91,3 +94,12 @@ def test_reports_run_and_tie_out(migrated):
     invoiced = sum(r[2] for r in data["revenue_by_month"][1])
     db_inv = conn.execute("SELECT SUM(amount_paise) FROM invoices").fetchone()[0] / 100
     assert round(invoiced, 2) == round(db_inv, 2)
+
+
+def test_anomaly_flags_catch_an_injected_outlier(migrated):
+    from scripts.dq_check import anomaly_flags
+    conn, _, _ = migrated
+    conn.execute("UPDATE sales_orders SET total_paise = total_paise * 400 WHERE order_no = (SELECT order_no FROM sales_orders LIMIT 1)")
+    flags = anomaly_flags(conn)
+    conn.rollback()
+    assert any(f["total"] > 1_000_000 for f in flags)

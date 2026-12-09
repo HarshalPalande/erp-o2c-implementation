@@ -55,3 +55,13 @@ As a finance manager, I want AR ageing, monthly revenue vs collections, top cust
 ### US-8 Roles and permissions (Admin)
 - AC1: admin = master data + everything; sales = create/cancel orders; finance = approve, payments, reports.
 - AC2: Missing/invalid API key → 401; wrong role → 403; every state change is written to `audit_log`.
+
+### US-9 Map unfamiliar legacy columns safely (Implementation)
+As an implementation engineer, I want a proposed field mapping with confidence scores so that onboarding a new export is fast and wrong mappings are caught.
+- AC1: Every legacy column gets a proposed target field, a confidence score and its detected value type.
+- AC2: Columns below the 0.65 threshold are flagged `needs_review`; the migration refuses to run until each is confirmed in `config/mapping_overrides.json`.
+- AC3: The mapper runs offline and deterministically; the optional LLM hook is skipped without a key and never changes a mapping on its own.
+
+### US-10 Operate it (Support)
+- AC1: `/health` reports `degraded` when dead letters exist; `/metrics` reports webhook, order, AR and last-migration figures.
+- AC2: `docs/runbook.md` gives symptom, root cause and fix for three incidents, each covered by an automated test.

@@ -8,11 +8,11 @@
 | Data | migration reconciliation, data-quality rules, report tie-outs | pytest + `scripts/dq_check.py` | `tests/test_migration_and_quality.py` |
 | UAT | business walkthrough below | `scripts/demo_workflow.py` + manual sign-off | this file |
 
-Latest automated run: see `reports/test_results.txt` (46 passed).
+Latest automated run: see `reports/test_results.txt` (70 passed).
 
 ## Entry / exit criteria
 - Entry: schema applied, legacy export received, demo users provisioned.
-- Exit: 100% automated tests pass, 5/5 reconciliation checks pass, 16/16 data-quality checks pass, UAT cases signed off.
+- Exit: 100% automated tests pass, mapping spec has 0 unresolved columns, 5/5 reconciliation checks pass, 16/16 data-quality checks pass, UAT cases signed off.
 
 ## UAT cases
 | ID | Story | Steps | Expected | Result |
@@ -29,6 +29,9 @@ Latest automated run: see `reports/test_results.txt` (46 passed).
 | UAT-10 | US-6 | Finance head reviews rejected-rows list | Every rejected row has a reason | Pass |
 | UAT-11 | US-7 | Open dashboard | AR ageing, revenue vs collections, top customers, DSO shown | Pass (reports/dashboard.png) |
 | UAT-12 | US-8 | Sales opens /reports/ar_ageing | 403 | Pass (automated) |
+| UAT-13 | US-6 | Run the field mapper on the legacy headers | 16/16 columns mapped correctly; 3 low-confidence columns flagged and confirmed by reviewer | Pass (reports/mapping_report.md) |
+| UAT-14 | US-6 | Rename a legacy column to an unknown name and migrate | Migration blocked, column listed for review | Pass (automated) |
+| UAT-15 | Ops | Dead-letter an event, fix the secret, replay | Delivered, `/health` back to ok | Pass (automated) |
 
 ## Defects found while building (and root cause)
 | Defect | Root cause | Fix |

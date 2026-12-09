@@ -5,7 +5,8 @@ from conftest import ADMIN, FIN, SALES, make_order
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok"}
+    h = client.get("/health").json()
+    assert h["status"] == "ok" and h["database"] == "ok" and h["dead_letters"] == 0
 
 
 def test_create_order_prices_from_master_data(client):

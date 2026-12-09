@@ -1,0 +1,5 @@
+{
+  "legacy_products.csv": {"ITEM_CD": "sku"},
+  "legacy_order_lines.csv": {"ITEM_CD": "sku"},
+  "legacy_orders.csv": {"ORD_AMT": "total"}
+}

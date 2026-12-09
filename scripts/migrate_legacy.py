@@ -5,6 +5,7 @@ Control-total rule: every de-duplicated legacy order is either loaded or rejecte
 The migrated total is re-read from the database, not taken from the ETL's own counters."""
 import argparse
 import csv
+import json
 import re
 import sys
 from collections import Counter, defaultdict
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app.db import connect, init_db  # noqa: E402
 from app.logging_util import get_logger, log  # noqa: E402
+from scripts.ai_field_mapper import build_spec, column_map, unresolved  # noqa: E402
 
 logger = get_logger("erp.migration")
 DATE_FORMATS = ["%Y-%m-%d", "%d/%m/%Y", "%d-%b-%Y"]
@@ -42,27 +44,39 @@ def parse_money(raw: str) -> int | None:
     return sign * (abs(int(whole)) * 100 + int((frac + "00")[:2]))
 
 
-def read_csv(path: Path) -> list[dict]:
+class MappingError(Exception):
+    """The mapping spec has columns that nobody has confirmed yet."""
+
+
+def read_csv(path: Path, spec: dict) -> list[dict]:
+    """Read a legacy CSV and rename its headers to target field names using the confirmed mapping spec."""
+    cmap = column_map(spec, path.name)
     with open(path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        return [{cmap[k]: v for k, v in row.items() if k in cmap} for row in csv.DictReader(f)]
 
 
 def fmt_inr(paise: int) -> str:
     return f"₹{paise / 100:,.2f}"
 
 
-def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
+def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict | None = None,
+            overrides: dict | None = None) -> dict:
+    """spec: confirmed mapping spec from scripts/ai_field_mapper.py (built on the fly if not given)."""
     init_db(conn)
+    spec = spec or build_spec(legacy_dir, overrides)
+    problems = unresolved(spec)
+    if problems:
+        raise MappingError("; ".join(problems))
     rej_orders: list[tuple[str, str, int | None]] = []   # (order_no, reason, header_paise)
     rej_lines: list[tuple[str, str]] = []
     rej_customers: list[tuple[str, str]] = []
 
     # ---- customers ----
-    cust_raw = read_csv(legacy_dir / "legacy_customers.csv")
+    cust_raw = read_csv(legacy_dir / "legacy_customers.csv", spec)
     cust_ids, cust_dupes = {}, 0
     for r in cust_raw:
-        code, name = r["CUST_CODE"].strip().upper(), r["CUST_NAME"].strip()
-        limit = parse_money(r["CREDIT_LIMIT"])
+        code, name = r["code"].strip().upper(), r["name"].strip()
+        limit = parse_money(r["credit_limit"])
         if code in cust_ids:
             cust_dupes += 1
             continue
@@ -74,18 +88,18 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
         cust_ids[code] = cur.lastrowid
 
     # ---- products ----
-    prod_raw = read_csv(legacy_dir / "legacy_products.csv")
+    prod_raw = read_csv(legacy_dir / "legacy_products.csv", spec)
     prod_ids = {}
     for r in prod_raw:
-        sku, price = r["SKU"].strip().upper(), parse_money(r["LIST_PRICE"])
+        sku, price = r["sku"].strip().upper(), parse_money(r["unit_price"])
         if sku in prod_ids or price is None:
             continue
         cur = conn.execute("INSERT INTO products(sku, name, unit_price_paise) VALUES (?,?,?)",
-                           (sku, r["DESCRIPTION"].strip(), price))
+                           (sku, r["name"].strip(), price))
         prod_ids[sku] = cur.lastrowid
 
     # ---- orders: exact duplicates, then conflicting duplicates ----
-    orders_raw = read_csv(legacy_dir / "legacy_orders.csv")
+    orders_raw = read_csv(legacy_dir / "legacy_orders.csv", spec)
     seen_rows, orders, exact_dupes = set(), [], 0
     for r in orders_raw:
         key = tuple(r.values())
@@ -96,12 +110,12 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
         orders.append(r)
     by_no = defaultdict(list)
     for r in orders:
-        by_no[r["ORDER_NO"].strip()].append(r)
-    legacy_header_total = sum(p for r in orders if (p := parse_money(r["ORDER_TOTAL"])) is not None)
-    unparseable_amounts = sum(1 for r in orders if parse_money(r["ORDER_TOTAL"]) is None)
+        by_no[r["order_no"].strip()].append(r)
+    legacy_header_total = sum(p for r in orders if (p := parse_money(r["total"])) is not None)
+    unparseable_amounts = sum(1 for r in orders if parse_money(r["total"]) is None)
 
     # ---- lines ----
-    lines_raw = read_csv(legacy_dir / "legacy_order_lines.csv")
+    lines_raw = read_csv(legacy_dir / "legacy_order_lines.csv", spec)
     lines_by_order, seen_lines, line_dupes = defaultdict(list), set(), 0
     for r in lines_raw:
         key = tuple(r.values())
@@ -109,15 +123,15 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
             line_dupes += 1
             continue
         seen_lines.add(key)
-        no, sku = r["ORDER_NO"].strip(), r["SKU"].strip().upper()
+        no, sku = r["order_no"].strip(), r["sku"].strip().upper()
         if no not in by_no:
             rej_lines.append((no, "orphan line (order not in export)"))
             continue
         try:
-            qty = int(r["QTY"])
+            qty = int(r["qty"])
         except ValueError:
             qty = 0
-        price = parse_money(r["UNIT_PRICE"])
+        price = parse_money(r["unit_price"])
         if sku not in prod_ids:
             rej_lines.append((no, f"unknown SKU {sku}"))
         elif qty <= 0:
@@ -130,14 +144,14 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
     # ---- validate + load orders ----
     loaded, loaded_lines, invoices, payments = 0, 0, 0, 0
     for no, rows in by_no.items():
-        header = parse_money(rows[0]["ORDER_TOTAL"])
+        header = parse_money(rows[0]["total"])
         if len(rows) > 1:
             for r in rows:
-                rej_orders.append((no, "conflicting duplicate ORDER_NO", parse_money(r["ORDER_TOTAL"])))
+                rej_orders.append((no, "conflicting duplicate ORDER_NO", parse_money(r["total"])))
             continue
         r = rows[0]
-        d = parse_date(r["ORDER_DATE"])
-        status = STATUS_MAP.get(r["STATUS"].strip().lower())
+        d = parse_date(r["order_date"])
+        status = STATUS_MAP.get(r["status"].strip().lower())
         lines = lines_by_order.get(no, [])
         line_sum = sum(x[3] for x in lines)
         reason = None
@@ -146,11 +160,11 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
         elif header < 0:
             reason = "negative ORDER_TOTAL"
         elif d is None:
-            reason = f"invalid ORDER_DATE '{r['ORDER_DATE']}'"
-        elif r["CUST_CODE"].strip().upper() not in cust_ids:
-            reason = f"unknown customer {r['CUST_CODE'].strip()}"
+            reason = f"invalid ORDER_DATE '{r['order_date']}'"
+        elif r["customer_code"].strip().upper() not in cust_ids:
+            reason = f"unknown customer {r['customer_code'].strip()}"
         elif status is None:
-            reason = f"unknown status '{r['STATUS']}'"
+            reason = f"unknown status '{r['status']}'"
         elif not lines:
             reason = "no valid lines"
         elif line_sum != header:
@@ -161,7 +175,7 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
         cur = conn.execute(
             "INSERT INTO sales_orders(order_no, customer_id, order_date, status, total_paise, created_by, source)"
             " VALUES (?,?,?,?,?, 'migration', 'legacy')",
-            (no, cust_ids[r["CUST_CODE"].strip().upper()], d.isoformat(), status, header))
+            (no, cust_ids[r["customer_code"].strip().upper()], d.isoformat(), status, header))
         oid = cur.lastrowid
         conn.executemany("INSERT INTO order_lines(order_id, product_id, qty, unit_price_paise, line_total_paise)"
                          " VALUES (?,?,?,?,?)", [(oid, *x) for x in lines])
@@ -173,7 +187,7 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
                                                        (d + timedelta(days=PAYMENT_TERMS)).isoformat(), header))
             invoices += 1
             if status == "paid":
-                paid_at = parse_date(r["PAID_DATE"]) or d
+                paid_at = parse_date(r["paid_date"]) or d
                 conn.execute("INSERT INTO payments(invoice_id, amount_paise, paid_at, external_ref) VALUES (?,?,?,?)",
                              (inv.lastrowid, header, paid_at.isoformat(), f"LEGACY-{no}"))
                 payments += 1
@@ -217,12 +231,20 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None) -> dict:
         "reject_reasons": Counter(reason.split(" (")[0].split(" '")[0] if not reason.startswith("unknown customer")
                                   else "unknown customer" for _, reason, _ in rej_orders),
     }
+    conn.execute(
+        "INSERT INTO migration_runs(orders_read, orders_loaded, orders_rejected, checks_passed, checks_total,"
+        " legacy_total_paise, migrated_total_paise, mapping_needs_review) VALUES (?,?,?,?,?,?,?,?)",
+        (summary["orders_read"], summary["orders_loaded"], summary["orders_rejected"], summary["checks_passed"],
+         summary["checks_total"], summary["legacy_total_paise"], summary["migrated_total_paise"],
+         spec.get("needs_review", 0)))
+    conn.commit()
     log(logger, "migration_complete", **{k: v for k, v in summary.items() if k != "reject_reasons"})
 
     if report_path:
         md = ["# Legacy migration reconciliation report", "",
               f"Source: `{legacy_dir.relative_to(ROOT) if legacy_dir.is_relative_to(ROOT) else legacy_dir}` "
-              f"(seeded synthetic export). Generated by `scripts/migrate_legacy.py`.", "",
+              f"(seeded synthetic export), columns mapped via `reports/mapping_spec.json` "
+              f"({spec.get('needs_review', 0) + spec.get('reviewed', 0)} low-confidence columns flagged, {spec.get('reviewed', 0)} confirmed by a reviewer before load). Generated by `scripts/migrate_legacy.py`.", "",
               f"**Result: {summary['checks_passed']}/{summary['checks_total']} reconciliation checks passed.**", "",
               "## Control totals", "", "| Check | Result | Numbers |", "|---|---|---|"]
         md += [f"| {name} | {'PASS' if ok else 'FAIL'} | {nums} |" for name, ok, nums in checks]
@@ -258,8 +280,20 @@ if __name__ == "__main__":
     ap.add_argument("--legacy", default=str(ROOT / "data" / "legacy"))
     ap.add_argument("--db", default=None)
     ap.add_argument("--report", default=str(ROOT / "reports" / "reconciliation.md"))
+    ap.add_argument("--mapping", default=str(ROOT / "reports" / "mapping_spec.json"),
+                    help="mapping spec from scripts/ai_field_mapper.py (built in-process if the file is missing)")
+    ap.add_argument("--overrides", default=str(ROOT / "config" / "mapping_overrides.json"))
     a = ap.parse_args()
-    s = migrate(Path(a.legacy), connect(a.db), Path(a.report))
+    if Path(a.mapping).exists():
+        spec = json.loads(Path(a.mapping).read_text())
+    else:
+        ov = json.loads(Path(a.overrides).read_text()) if Path(a.overrides).exists() else {}
+        spec = build_spec(Path(a.legacy), ov)
+    try:
+        s = migrate(Path(a.legacy), connect(a.db), Path(a.report), spec)
+    except MappingError as exc:
+        print(f"MIGRATION BLOCKED: mapping needs human review: {exc}")
+        sys.exit(2)
     print(f"orders loaded {s['orders_loaded']}/{s['orders_read']}, rejected {s['orders_rejected']}, "
           f"checks {s['checks_passed']}/{s['checks_total']}")
     sys.exit(0 if s["checks_passed"] == s["checks_total"] else 1)

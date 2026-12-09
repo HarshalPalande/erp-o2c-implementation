@@ -78,7 +78,30 @@ class PaymentIn(BaseModel):
 @app.get("/health")
 def health(conn=Depends(get_conn)):
     conn.execute("SELECT 1")
-    return {"status": "ok"}
+    pending = conn.execute("SELECT COUNT(*) FROM webhook_outbox WHERE status='pending'").fetchone()[0]
+    dead = conn.execute("SELECT COUNT(*) FROM dead_letters").fetchone()[0]
+    return {"status": "ok" if dead == 0 else "degraded", "database": "ok", "version": app.version,
+            "webhook_outbox_pending": pending, "dead_letters": dead}
+
+
+@app.get("/metrics")
+def metrics(user=Depends(require("admin", "finance")), conn=Depends(get_conn)):
+    """Operational counters as JSON: webhook outcomes, dead letters, order pipeline, last migration run."""
+    q = lambda sql: conn.execute(sql).fetchall()  # noqa: E731
+    outbox = {r[0]: r[1] for r in q("SELECT status, COUNT(*) FROM webhook_outbox GROUP BY status")}
+    orders = {r[0]: r[1] for r in q("SELECT status, COUNT(*) FROM sales_orders GROUP BY status")}
+    attempts = q("SELECT COALESCE(SUM(attempts),0), COALESCE(SUM(CASE WHEN attempts>1 THEN attempts-1 ELSE 0 END),0)"
+                 " FROM webhook_outbox")[0]
+    last = conn.execute("SELECT * FROM migration_runs ORDER BY id DESC LIMIT 1").fetchone()
+    return {
+        "webhooks": {"delivered": outbox.get("delivered", 0), "pending": outbox.get("pending", 0),
+                     "dead": outbox.get("dead", 0), "dead_letters_total": q("SELECT COUNT(*) FROM dead_letters")[0][0],
+                     "delivery_attempts": attempts[0], "retries": attempts[1]},
+        "orders_by_status": orders,
+        "payments": q("SELECT COUNT(*) FROM payments")[0][0],
+        "open_ar_inr": round(sum(workflow.open_ar_paise(conn, r[0]) for r in q("SELECT id FROM customers")) / 100, 2),
+        "last_migration": dict(last) if last else None,
+    }
 
 
 @app.post("/customers", status_code=201)

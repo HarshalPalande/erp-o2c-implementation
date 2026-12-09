@@ -1,13 +1,28 @@
 # ERP Order-to-Cash Implementation
 
+[![CI](https://github.com/HarshalPalande/erp-o2c-implementation/actions/workflows/ci.yml/badge.svg)](https://github.com/HarshalPalande/erp-o2c-implementation/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue) ![Tests](https://img.shields.io/badge/tests-70%20passing-brightgreen) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+
 An end-to-end **Order-to-Cash (O2C)** implementation for a fictional FMCG distributor in Pune, built the way an
 implementation engineer would deliver it to a customer: data model, workflow automation, roles and permissions,
 integrations, legacy data migration with reconciliation, data-quality gates, reports, tests and a deployment checklist.
 
-**One command runs everything:** `./run_all.sh` (generate legacy data → migrate + reconcile → data-quality checks →
-end-to-end workflow walkthrough → tests → reports). It exits non-zero if any step fails.
+**One command runs everything:** `./run_all.sh` (generate legacy data → AI-assisted field mapping → migrate + reconcile →
+data-quality checks → end-to-end workflow walkthrough → tests → reports). It exits non-zero if any step fails.
 
 ![Dashboard](reports/dashboard.png)
+
+## Why this matters: implementation playbook
+Most ERP projects fail in the unglamorous middle: unclear requirements, dirty legacy data, and integrations that work
+only on the happy path. This repo is a worked example of how I would run that middle, in the order I would run it:
+
+1. **Discover and question the request.** "An invoicing screen" became the full order → invoice → cash loop, with explicit out-of-scope items ([`docs/requirements.md`](docs/requirements.md)).
+2. **Model and configure.** Schema, state machine, credit-limit rule, auto-invoice automation, roles ([`schema.sql`](schema.sql), `app/workflow.py`).
+3. **Profile and map legacy data before loading it.** The field mapper proposes `legacy column → target field` with a confidence score, flags what it is unsure about, and the migration refuses to run on unconfirmed mappings.
+4. **Migrate with proof.** Control totals tie legacy to migrated plus rejected, to the paisa; rejected rows go back to the customer with reasons.
+5. **Integrate defensively.** Signed requests, idempotency keys, retries with backoff, dead letters, replay.
+6. **Test like the customer will.** Functional, integration, data-quality and UAT cases with acceptance criteria ([`docs/test_plan.md`](docs/test_plan.md)).
+7. **Deploy repeatably and operate.** [`docs/deployment_checklist.md`](docs/deployment_checklist.md), `/health` + `/metrics`, and a [`runbook`](docs/runbook.md) whose three incidents are each reproduced by a test.
 
 ## The problem
 The distributor runs orders in spreadsheets and an old desktop system. Invoices are typed after the fact, customers
@@ -18,7 +33,9 @@ The request was "an invoicing screen"; the real problem is cash, so v1 covers th
 ## Results (from the last `./run_all.sh`)
 | Area | Result |
 |---|---|
-| Automated tests | **46 passed** (functional, integration, migration, data quality, reports) |
+| Automated tests | **70 passed** (functional, integration, mapper, migration, data quality, observability, incidents) |
+| AI field mapper | **16/16** legacy columns mapped to the right target field; **3** below the 0.65 confidence threshold were flagged for review (and confirmed in `config/mapping_overrides.json`); LLM hook skipped (no key) |
+| Anomaly flags | **9** order totals flagged by z-score / IQR for review (warnings, not failures) |
 | Legacy migration | **418** order rows read → **15** exact duplicates removed, **377** loaded, **26** rejected with reasons |
 | Reconciliation | **5/5** control checks pass: legacy ₹4,26,33,403.89 = migrated ₹4,10,22,890.41 + rejected ₹16,10,513.48, **₹0.00 unexplained** |
 | Order lines | 1,040 read → 963 loaded, 3 duplicates, 19 rejected (orphans, unknown SKU, negative qty), 55 on rejected orders |
@@ -34,7 +51,8 @@ flowchart LR
     subgraph Legacy
       CSV[Legacy CSV export<br/>dupes, bad dates, ₹/INR/Rs formats, orphans]
     end
-    CSV --> ETL[migrate_legacy.py<br/>clean, validate, load]
+    CSV --> MAP[ai_field_mapper.py<br/>confidence + human review]
+    MAP --> ETL[migrate_legacy.py<br/>clean, validate, load]
     ETL --> DB[(SQLite<br/>schema.sql)]
     ETL --> REC[reports/reconciliation.md]
     Users[Sales / Finance / Admin<br/>X-API-Key → role] --> API[FastAPI<br/>orders, approve, cancel, reports]
@@ -45,7 +63,8 @@ flowchart LR
     DISP --> ACC[Accounting system<br/>mock endpoint]
     DISP -->|exhausted / 4xx| DLQ[(dead_letters)]
     PG[Payment gateway] -->|signed webhook| API
-    DB --> DQ[dq_check.py<br/>16 rules, exit code]
+    DB --> DQ[dq_check.py<br/>16 rules + anomaly flags]
+    API --> MET["health and metrics endpoints"]
     DB --> RPT[reports/*.sql → dashboard.png/html]
 ```
 
@@ -163,12 +182,34 @@ Money is stored as **integer paise** so totals reconcile exactly. Every state ch
 - **Logging**: structured JSON lines (`app/logging_util.py`), e.g.
   `{"level": "WARNING", "msg": "webhook_attempt_failed", "outbox_id": 1, "attempt": 1, "error": "HTTP 503"}`.
 
+## AI-assisted migration mapping
+`scripts/ai_field_mapper.py` reads the messy legacy headers (`CUST_NO`, `ORD_AMT`, `PYMT_DT`, `ITEM_CD`...) and proposes
+a mapping to the target schema. It is **offline and deterministic** (no model download, no network):
+
+- **Name signal:** abbreviation expansion (`cust → customer`, `dt → date`), character-trigram TF-IDF cosine and `difflib` ratio against a short description of each target field.
+- **Value signal:** profiles what the values look like (date formats, ₹/INR/Rs money, integers, ID-like codes, small status vocabularies) and checks it against the type the target field expects.
+- `confidence = 0.55 × name + 0.45 × value-profile`. Below **0.65** the column is flagged `needs_review`; the migration **blocks** until a human confirms it in [`config/mapping_overrides.json`](config/mapping_overrides.json).
+- Output: [`reports/mapping_spec.json`](reports/mapping_spec.json) (consumed by `migrate_legacy.py`) and a readable [`reports/mapping_report.md`](reports/mapping_report.md).
+- **Optional LLM hook:** with `OPENAI_API_KEY` (+ `OPENAI_BASE_URL`, `OPENAI_MODEL` for any OpenAI-compatible endpoint) flagged columns get an `llm_suggestion`. It is only a suggestion; a human decision is still required. It is skipped without a key, and all numbers in this README come from the offline model.
+
+Honest limits: it is a heuristic, not a trained model, and works on column names and value shapes only. The three reviewed
+mappings in the override file confirm what the model proposed; the review step is the point.
+
 ## Legacy migration
 `scripts/generate_legacy.py` creates a reproducible (seed 42) messy export: exact duplicate rows, conflicting duplicate
 order numbers, three date formats plus invalid dates (`31/02/2025`, `TBD`), `₹1,234.50` / `INR` / `Rs.` amounts, junk
 amounts (`#VALUE!`), unknown customers, orphan lines, unknown SKUs, negative quantities and header totals that don't
 match their lines. `scripts/migrate_legacy.py` cleans and loads it, and proves the result with control totals.
 The migrated total is **re-read from the database**, not taken from the ETL's own counters.
+
+## Observability
+`GET /health` (database ok, pending outbox, dead letters; `degraded` if any dead letters) and `GET /metrics` (admin/finance key):
+webhook delivered/pending/dead/retries, dead-letter total, orders by status, payments, open AR, last migration run.
+See [`docs/runbook.md`](docs/runbook.md) for three incidents with root cause and fix, each covered by a test.
+
+## CI
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the whole `./run_all.sh` pipeline on every push and pull
+request (Python 3.11 and 3.12) and uploads `reports/` as an artifact.
 
 ## How to run
 ```bash
@@ -183,10 +224,12 @@ Demo API keys: `admin-demo-key`, `sales-demo-key`, `finance-demo-key` (override 
 ```
 app/            FastAPI app, workflow engine, integrations, JSON logging, DB helpers
 schema.sql      relational schema with constraints and indexes
-scripts/        generate_legacy, migrate_legacy (+ reconciliation), dq_check, build_reports, demo_workflow
-reports/        *.sql reports, reconciliation.md, dashboard.png/html, test_results.txt
-tests/          46 pytest tests
-docs/           requirements.md, test_plan.md (UAT cases), deployment_checklist.md (+ runbook)
+scripts/        generate_legacy, ai_field_mapper, migrate_legacy (+ reconciliation), dq_check (+ anomaly flags), build_reports, demo_workflow
+config/         mapping_overrides.json (human review decisions for low-confidence mappings)
+.github/        workflows/ci.yml
+reports/        *.sql reports, reconciliation.md, mapping_spec.json, mapping_report.md, dashboard.png/html, test_results.txt
+tests/          70 pytest tests
+docs/           requirements.md, test_plan.md (UAT cases), deployment_checklist.md, runbook.md
 run_all.sh      one-command pipeline
 ```
 

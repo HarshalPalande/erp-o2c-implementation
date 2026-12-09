@@ -122,10 +122,10 @@ def generate(out_dir: Path, seed: int = 42, n_orders: int = 400) -> dict:
             w.writerow(header)
             w.writerows(rows)
 
-    write("legacy_customers.csv", ["CUST_CODE", "CUST_NAME", "CREDIT_LIMIT"], cust_rows)
-    write("legacy_products.csv", ["SKU", "DESCRIPTION", "LIST_PRICE"], prod_rows)
-    write("legacy_orders.csv", ["ORDER_NO", "CUST_CODE", "ORDER_DATE", "STATUS", "ORDER_TOTAL", "PAID_DATE"], orders)
-    write("legacy_order_lines.csv", ["ORDER_NO", "SKU", "QTY", "UNIT_PRICE"], lines)
+    write("legacy_customers.csv", ["CUST_NO", "CUSTOMER_NM", "CR_LMT_INR"], cust_rows)
+    write("legacy_products.csv", ["ITEM_CD", "ITEM_DESC", "LIST_PRC"], prod_rows)
+    write("legacy_orders.csv", ["SO_NUMBER", "CUST_NO", "ORD_DT", "ORD_STATUS", "ORD_AMT", "PYMT_DT"], orders)
+    write("legacy_order_lines.csv", ["SO_NUMBER", "ITEM_CD", "QTY_ORD", "UNIT_PRC"], lines)
     return {"customers": len(cust_rows), "products": len(prod_rows), "orders": len(orders), "lines": len(lines)}
 
 

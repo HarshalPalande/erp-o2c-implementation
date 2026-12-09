@@ -104,3 +104,17 @@ INSERT OR IGNORE INTO roles(role, description) VALUES
     ('admin',   'Configure master data, everything else'),
     ('sales',   'Create and cancel sales orders'),
     ('finance', 'Approve orders (credit control), payments, reports');
+
+-- One row per migration run (feeds /metrics)
+CREATE TABLE IF NOT EXISTS migration_runs (
+    id                   INTEGER PRIMARY KEY,
+    run_at               TEXT NOT NULL DEFAULT (datetime('now')),
+    orders_read          INTEGER NOT NULL,
+    orders_loaded        INTEGER NOT NULL,
+    orders_rejected      INTEGER NOT NULL,
+    checks_passed        INTEGER NOT NULL,
+    checks_total         INTEGER NOT NULL,
+    legacy_total_paise   INTEGER NOT NULL,
+    migrated_total_paise INTEGER NOT NULL,
+    mapping_needs_review INTEGER NOT NULL DEFAULT 0
+);
