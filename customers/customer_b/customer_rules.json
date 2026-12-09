@@ -1,0 +1,9 @@
+{
+  "_comment": "Customer B's agreed terms: net 45 by default, net 60 for two large buyers, one buyer on monitor-only credit.",
+  "defaults": {"payment_terms_days": 45, "credit_policy": "enforce"},
+  "customers": {
+    "C002": {"payment_terms_days": 60},
+    "C005": {"payment_terms_days": 60},
+    "C003": {"credit_policy": "monitor"}
+  }
+}

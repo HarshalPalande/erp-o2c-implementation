@@ -8,7 +8,7 @@ open_inv AS (
     JOIN sales_orders o ON o.id = i.order_id
     JOIN customers c ON c.id = o.customer_id
     LEFT JOIN paid p ON p.invoice_id = i.id
-    WHERE o.status = 'invoiced' AND i.amount_paise - COALESCE(p.paid, 0) > 0
+    WHERE o.status IN ('invoiced', 'partially_paid') AND i.amount_paise - COALESCE(p.paid, 0) > 0
 )
 SELECT CASE WHEN days_past_due <= 0 THEN '1. Current'
             WHEN days_past_due <= 30 THEN '2. 1-30'

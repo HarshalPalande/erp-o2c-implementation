@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from app.config import load_customer_rules, rules_for  # noqa: E402
 from app.db import connect, init_db  # noqa: E402
 from app.logging_util import get_logger, log  # noqa: E402
 from scripts.ai_field_mapper import build_spec, column_map, unresolved  # noqa: E402
@@ -21,7 +22,6 @@ from scripts.ai_field_mapper import build_spec, column_map, unresolved  # noqa: 
 logger = get_logger("erp.migration")
 DATE_FORMATS = ["%Y-%m-%d", "%d/%m/%Y", "%d-%b-%Y"]
 STATUS_MAP = {"open": "draft", "invoiced": "invoiced", "paid": "paid", "cancelled": "cancelled"}
-PAYMENT_TERMS = 30
 
 
 def parse_date(raw: str) -> date | None:
@@ -60,8 +60,9 @@ def fmt_inr(paise: int) -> str:
 
 
 def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict | None = None,
-            overrides: dict | None = None) -> dict:
-    """spec: confirmed mapping spec from scripts/ai_field_mapper.py (built on the fly if not given)."""
+            overrides: dict | None = None, customer_rules: dict | None = None) -> dict:
+    """spec: confirmed mapping spec from scripts/ai_field_mapper.py (built on the fly if not given).
+    customer_rules: per-customer payment terms / credit policy (see app/config.py); default 30 days / enforce."""
     init_db(conn)
     spec = spec or build_spec(legacy_dir, overrides)
     problems = unresolved(spec)
@@ -73,7 +74,7 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict 
 
     # ---- customers ----
     cust_raw = read_csv(legacy_dir / "legacy_customers.csv", spec)
-    cust_ids, cust_dupes = {}, 0
+    cust_ids, cust_dupes, terms_days = {}, 0, {}
     for r in cust_raw:
         code, name = r["code"].strip().upper(), r["name"].strip()
         limit = parse_money(r["credit_limit"])
@@ -83,9 +84,12 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict 
         if not name or limit is None or limit < 0:
             rej_customers.append((code, "missing name" if not name else "bad credit limit"))
             continue
-        cur = conn.execute("INSERT INTO customers(code, name, credit_limit_paise, source) VALUES (?,?,?, 'legacy')",
-                           (code, name.title(), limit))
+        rules = rules_for(customer_rules, code)
+        cur = conn.execute("INSERT INTO customers(code, name, credit_limit_paise, source, payment_terms_days, credit_policy)"
+                           " VALUES (?,?,?, 'legacy', ?, ?)",
+                           (code, name.title(), limit, rules["payment_terms_days"], rules["credit_policy"]))
         cust_ids[code] = cur.lastrowid
+        terms_days[code] = rules["payment_terms_days"]
 
     # ---- products ----
     prod_raw = read_csv(legacy_dir / "legacy_products.csv", spec)
@@ -184,7 +188,7 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict 
         if status in ("invoiced", "paid"):
             inv = conn.execute("INSERT INTO invoices(invoice_no, order_id, invoice_date, due_date, amount_paise)"
                                " VALUES (?,?,?,?,?)", (f"INV-{no}", oid, d.isoformat(),
-                                                       (d + timedelta(days=PAYMENT_TERMS)).isoformat(), header))
+                                                       (d + timedelta(days=terms_days[r["customer_code"].strip().upper()])).isoformat(), header))
             invoices += 1
             if status == "paid":
                 paid_at = parse_date(r["paid_date"]) or d
@@ -228,6 +232,9 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict 
         "legacy_total_paise": legacy_header_total, "migrated_total_paise": db_total,
         "rejected_total_paise": rejected_total, "unparseable_amounts": unparseable_amounts,
         "checks_passed": sum(ok for _, ok, _ in checks), "checks_total": len(checks),
+        "rejected_orders": [{"order_no": o, "reason": r, "header_total_paise": h} for o, r, h in sorted(rej_orders)],
+        "rejected_lines": [{"order_no": o, "reason": r} for o, r in sorted(rej_lines)],
+        "rejected_customers": [{"code": c, "reason": r} for c, r in rej_customers],
         "reject_reasons": Counter(reason.split(" (")[0].split(" '")[0] if not reason.startswith("unknown customer")
                                   else "unknown customer" for _, reason, _ in rej_orders),
     }
@@ -238,7 +245,7 @@ def migrate(legacy_dir: Path, conn, report_path: Path | None = None, spec: dict 
          summary["checks_total"], summary["legacy_total_paise"], summary["migrated_total_paise"],
          spec.get("needs_review", 0)))
     conn.commit()
-    log(logger, "migration_complete", **{k: v for k, v in summary.items() if k != "reject_reasons"})
+    log(logger, "migration_complete", **{k: v for k, v in summary.items() if k not in ("reject_reasons", "rejected_orders", "rejected_lines", "rejected_customers")})
 
     if report_path:
         md = ["# Legacy migration reconciliation report", "",
@@ -283,6 +290,8 @@ if __name__ == "__main__":
     ap.add_argument("--mapping", default=str(ROOT / "reports" / "mapping_spec.json"),
                     help="mapping spec from scripts/ai_field_mapper.py (built in-process if the file is missing)")
     ap.add_argument("--overrides", default=str(ROOT / "config" / "mapping_overrides.json"))
+    ap.add_argument("--customer-rules", default=str(ROOT / "config" / "customer_rules.json"),
+                    help="per-customer payment terms / credit policy (missing file -> 30 days, enforce)")
     a = ap.parse_args()
     if Path(a.mapping).exists():
         spec = json.loads(Path(a.mapping).read_text())
@@ -290,7 +299,8 @@ if __name__ == "__main__":
         ov = json.loads(Path(a.overrides).read_text()) if Path(a.overrides).exists() else {}
         spec = build_spec(Path(a.legacy), ov)
     try:
-        s = migrate(Path(a.legacy), connect(a.db), Path(a.report), spec)
+        s = migrate(Path(a.legacy), connect(a.db), Path(a.report), spec,
+                    customer_rules=load_customer_rules(a.customer_rules))
     except MappingError as exc:
         print(f"MIGRATION BLOCKED: mapping needs human review: {exc}")
         sys.exit(2)

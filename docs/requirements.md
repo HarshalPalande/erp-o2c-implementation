@@ -33,6 +33,7 @@ As finance, I want an invoice created the moment an order is approved so that bi
 As finance, I want invoices pushed to the accounting system reliably so that the books match the ERP.
 - AC1: Requests are HMAC-SHA256 signed and carry an `Idempotency-Key`; the receiver ignores duplicates.
 - AC2: Network errors / 5xx / 429 are retried with exponential backoff; non-retryable 4xx are not.
+- AC2b: Signed requests carry `X-Timestamp`; the signature covers `timestamp.body`; requests more than 300 s from server time are rejected as stale.
 - AC3: After the max attempts the event goes to a dead-letter table with the error, and can be replayed after the fix.
 
 ### US-5 Record payments from the gateway (Integration)

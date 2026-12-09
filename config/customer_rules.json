@@ -1,0 +1,5 @@
+{
+  "_comment": "Per-customer business rules for the legacy migration. Anything not listed here gets 30 days / enforce.",
+  "defaults": {"payment_terms_days": 30, "credit_policy": "enforce"},
+  "customers": {}
+}

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.db import connect
-from app.integrations import dispatch_pending, inbound_secret, replay_dead_letters, sign, verify
+from app.integrations import dispatch_pending, inbound_secret, replay_dead_letters, signed_headers, verify
 from conftest import ADMIN, FIN, SALES, make_order
 from scripts.generate_legacy import generate
 from scripts.migrate_legacy import MappingError, migrate
@@ -61,7 +61,7 @@ def test_incident_1_secret_mismatch_dead_letters_then_replay(client, conn):
     receiver_secret = b"rotated-secret"
 
     def receiver(body, headers):
-        return 200 if verify(receiver_secret, body, headers["X-Signature"]) else 401
+        return 200 if verify(receiver_secret, body, headers["X-Signature"], headers["X-Timestamp"]) else 401
     assert dispatch_pending(conn, receiver, sleep=lambda s: None) == {"delivered": 0, "dead": 1}
     err = conn.execute("SELECT error, attempts FROM dead_letters").fetchone()
     assert err[:] == ("HTTP 401", 1)  # 401 is not retried: root cause is config, not the network
@@ -80,7 +80,7 @@ def test_incident_2_rotated_gateway_secret(client, monkeypatch):
     raw = json.dumps({"invoice_no": inv["invoice_no"], "amount": inv["amount"], "external_ref": "p1",
                       "paid_at": "2026-12-09"}).encode()
     new_secret = b"gateway-new-secret"
-    hdr = {"X-Signature": sign(new_secret, raw), "Content-Type": "application/json"}
+    hdr = {**signed_headers(new_secret, raw), "Content-Type": "application/json"}
     assert client.post("/webhooks/payments", content=raw, headers=hdr).status_code == 401   # symptom
     monkeypatch.setenv("ERP_INBOUND_SECRET", new_secret.decode())                           # fix
     assert inbound_secret() == new_secret

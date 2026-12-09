@@ -22,9 +22,9 @@ CHECKS = [
     ("order total = sum of lines", "SELECT COUNT(*) FROM sales_orders o WHERE o.total_paise <> (SELECT COALESCE(SUM(line_total_paise),0) FROM order_lines WHERE order_id=o.id)"),
     ("line total = qty x price", "SELECT COUNT(*) FROM order_lines WHERE line_total_paise <> qty*unit_price_paise"),
     ("invoice amount = order total", "SELECT COUNT(*) FROM invoices i JOIN sales_orders o ON o.id=i.order_id WHERE i.amount_paise<>o.total_paise"),
-    ("invoiced/paid orders have an invoice", "SELECT COUNT(*) FROM sales_orders o LEFT JOIN invoices i ON i.order_id=o.id WHERE o.status IN ('invoiced','paid') AND i.id IS NULL"),
+    ("invoiced/partially_paid/paid orders have an invoice", "SELECT COUNT(*) FROM sales_orders o LEFT JOIN invoices i ON i.order_id=o.id WHERE o.status IN ('invoiced','partially_paid','paid') AND i.id IS NULL"),
     ("draft/cancelled orders have no invoice", "SELECT COUNT(*) FROM sales_orders o JOIN invoices i ON i.order_id=o.id WHERE o.status IN ('draft','approved','cancelled')"),
-    ("paid orders fully paid", "SELECT COUNT(*) FROM sales_orders o JOIN invoices i ON i.order_id=o.id WHERE o.status='paid' AND i.amount_paise <> (SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE invoice_id=i.id)"),
+    ("paid orders fully paid, partially_paid orders partly paid", "SELECT COUNT(*) FROM sales_orders o JOIN invoices i ON i.order_id=o.id WHERE (o.status='paid' AND i.amount_paise <> (SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE invoice_id=i.id)) OR (o.status='partially_paid' AND (SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE invoice_id=i.id) NOT BETWEEN 1 AND i.amount_paise - 1)"),
     ("no overpayments", "SELECT COUNT(*) FROM invoices i WHERE (SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE invoice_id=i.id) > i.amount_paise"),
     ("payment not before invoice", "SELECT COUNT(*) FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.paid_at < i.invoice_date"),
 ]

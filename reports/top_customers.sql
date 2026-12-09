@@ -3,8 +3,8 @@ WITH paid AS (SELECT invoice_id, SUM(amount_paise) AS paid FROM payments GROUP B
 SELECT c.code, c.name,
        COUNT(i.id) AS invoices,
        ROUND(SUM(i.amount_paise) / 100.0, 2) AS revenue_inr,
-       ROUND(SUM(CASE WHEN o.status = 'invoiced' THEN i.amount_paise - COALESCE(p.paid, 0) ELSE 0 END) / 100.0, 2) AS open_balance_inr,
-       ROUND(100.0 * SUM(CASE WHEN o.status = 'invoiced' THEN i.amount_paise - COALESCE(p.paid, 0) ELSE 0 END)
+       ROUND(SUM(CASE WHEN o.status IN ('invoiced', 'partially_paid') THEN i.amount_paise - COALESCE(p.paid, 0) ELSE 0 END) / 100.0, 2) AS open_balance_inr,
+       ROUND(100.0 * SUM(CASE WHEN o.status IN ('invoiced', 'partially_paid') THEN i.amount_paise - COALESCE(p.paid, 0) ELSE 0 END)
              / NULLIF(c.credit_limit_paise, 0), 1) AS credit_used_pct
 FROM customers c
 JOIN sales_orders o ON o.customer_id = c.id

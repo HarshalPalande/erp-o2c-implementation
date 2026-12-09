@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS customers (
     code               TEXT NOT NULL UNIQUE,
     name               TEXT NOT NULL,
     credit_limit_paise INTEGER NOT NULL DEFAULT 0 CHECK (credit_limit_paise >= 0),
-    source             TEXT NOT NULL DEFAULT 'app'
+    source             TEXT NOT NULL DEFAULT 'app',
+    -- per-customer business rules (were constants in code before v4)
+    payment_terms_days INTEGER NOT NULL DEFAULT 30 CHECK (payment_terms_days BETWEEN 0 AND 365),
+    credit_policy      TEXT NOT NULL DEFAULT 'enforce' CHECK (credit_policy IN ('enforce','monitor'))
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -34,7 +37,7 @@ CREATE TABLE IF NOT EXISTS sales_orders (
     customer_id INTEGER NOT NULL REFERENCES customers(id),
     order_date  TEXT NOT NULL,              -- ISO yyyy-mm-dd
     status      TEXT NOT NULL DEFAULT 'draft'
-                CHECK (status IN ('draft','approved','invoiced','paid','cancelled')),
+                CHECK (status IN ('draft','approved','invoiced','partially_paid','paid','cancelled')),
     total_paise INTEGER NOT NULL DEFAULT 0 CHECK (total_paise >= 0),
     created_by  TEXT NOT NULL,
     source      TEXT NOT NULL DEFAULT 'app'  -- 'app' or 'legacy'

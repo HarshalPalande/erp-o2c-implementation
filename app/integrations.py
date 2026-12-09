@@ -23,14 +23,45 @@ def inbound_secret() -> bytes:
     return os.environ.get("ERP_INBOUND_SECRET", "dev-inbound-secret").encode()
 
 
-def sign(secret: bytes, body: bytes) -> str:
-    return "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+TOLERANCE_SECONDS = 300  # a signed request older (or newer) than this is rejected as stale / replayed
 
 
-def verify(secret: bytes, body: bytes, signature: str | None) -> bool:
+def sign(secret: bytes, body: bytes, timestamp: int | str | None = None) -> str:
+    """HMAC-SHA256 over '<timestamp>.<body>' so the timestamp is covered by the signature
+    (changing either one invalidates it). Without a timestamp it signs the bare body (legacy v1-v3 form)."""
+    msg = body if timestamp is None else f"{timestamp}.".encode() + body
+    return "sha256=" + hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+
+def signed_headers(secret: bytes, body: bytes, now: float | None = None) -> dict:
+    """Headers a sender must attach: X-Timestamp (unix seconds) and X-Signature over timestamp + body."""
+    ts = int(time.time() if now is None else now)
+    return {"X-Timestamp": str(ts), "X-Signature": sign(secret, body, ts)}
+
+
+def check_signature(secret: bytes, body: bytes, signature: str | None, timestamp: str | None,
+                    tolerance: int = TOLERANCE_SECONDS, now: float | None = None) -> str | None:
+    """Return None if the request is acceptable, else the reason: 'missing signature', 'missing timestamp',
+    'bad timestamp', 'stale timestamp' or 'bad signature'. The signature is checked first so an attacker
+    learns nothing about the clock from an unsigned probe."""
     if not signature:
-        return False
-    return hmac.compare_digest(sign(secret, body), signature)
+        return "missing signature"
+    if not timestamp:
+        return "missing timestamp"
+    try:
+        ts = int(timestamp)
+    except ValueError:
+        return "bad timestamp"
+    if not hmac.compare_digest(sign(secret, body, ts), signature):
+        return "bad signature"
+    if abs((time.time() if now is None else now) - ts) > tolerance:
+        return "stale timestamp"
+    return None
+
+
+def verify(secret: bytes, body: bytes, signature: str | None, timestamp: str | None,
+           tolerance: int = TOLERANCE_SECONDS, now: float | None = None) -> bool:
+    return check_signature(secret, body, signature, timestamp, tolerance, now) is None
 
 
 def enqueue_event(conn: sqlite3.Connection, event_type: str, entity_id: int, payload: dict) -> str:
@@ -54,7 +85,7 @@ def build_request(row: sqlite3.Row) -> tuple[bytes, dict]:
         "Content-Type": "application/json",
         "X-Event-Type": row["event_type"],
         "Idempotency-Key": row["idempotency_key"],
-        "X-Signature": sign(outbound_secret(), body),
+        **signed_headers(outbound_secret(), body),   # X-Timestamp + X-Signature, stamped at send time
     }
     return body, headers
 
@@ -67,11 +98,11 @@ def deliver(conn: sqlite3.Connection, row: sqlite3.Row, send: Sender, max_attemp
             base_delay: float = 0.5, sleep: Callable[[float], None] = time.sleep) -> bool:
     """Deliver one outbox event with exponential backoff (base, 2x, 4x, ...).
     Non-retryable 4xx or exhausted retries -> dead_letters."""
-    body, headers = build_request(row)
     attempts, error = 0, ""
     for attempt in range(1, max_attempts + 1):
         attempts = attempt
         status = None
+        body, headers = build_request(row)  # re-stamped on every attempt so retries never go stale
         try:
             status = send(body, headers)
         except Exception as exc:  # network error, timeout...

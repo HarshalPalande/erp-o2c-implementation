@@ -1,8 +1,6 @@
 """Concurrency, production-config and dispatcher tests.
 The first three reproduce a real defect found in review: the credit check ran before the write lock, so two
 simultaneous approvals could both pass and push a customer over their limit."""
-import hashlib
-import hmac
 import json
 import threading
 import time
@@ -13,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app import workflow
 from app.config import assert_production_config, production_problems
-from app.integrations import inbound_secret
+from app.integrations import inbound_secret, signed_headers
 from app.main import app
 from conftest import ADMIN, FIN, SALES
 from scripts.dispatcher import run_once
@@ -62,8 +60,7 @@ def test_concurrent_order_creation_gets_unique_numbers(db_path):
 
 def _pay(c, inv, amount, ref):
     body = json.dumps({"invoice_no": inv, "amount": amount, "external_ref": ref, "paid_at": "2026-12-09"}).encode()
-    sig = "sha256=" + hmac.new(inbound_secret(), body, hashlib.sha256).hexdigest()
-    return c.post("/webhooks/payments", content=body, headers={"X-Signature": sig})
+    return c.post("/webhooks/payments", content=body, headers=signed_headers(inbound_secret(), body))
 
 
 def test_concurrent_payments_cannot_overpay_an_invoice(db_path, monkeypatch):

@@ -37,3 +37,22 @@ def test_customer_b_reconciles_exactly_like_customer_a(tmp_path):
                 "migrated_total_paise"):
         assert results["a"][key] == results["b"][key], key
     assert results["b"]["checks_passed"] == results["b"]["checks_total"]
+
+
+def test_customer_b_uses_its_own_payment_terms_with_identical_reconciliation(tmp_path):
+    """Per-customer rules change due dates, never the reconciliation: same loaded rows and ₹ totals as customer A."""
+    from app.config import load_customer_rules
+    a, b = _exports(tmp_path)
+    overrides = json.loads((ROOT / "customers" / "customer_b" / "overrides.json").read_text())
+    rules = load_customer_rules(ROOT / "customers" / "customer_b" / "customer_rules.json")
+    ca, cb = connect(str(tmp_path / "a.db")), connect(str(tmp_path / "b.db"))
+    for c in (ca, cb):
+        init_db(c)
+    ra = migrate(a, ca, tmp_path / "a.md", build_spec(a, json.loads((ROOT / "config" / "mapping_overrides.json").read_text())))
+    rb = migrate(b, cb, tmp_path / "b.md", build_spec(b, overrides), customer_rules=rules)
+    assert (ra["orders_loaded"], ra["migrated_total_paise"]) == (rb["orders_loaded"], rb["migrated_total_paise"])
+    terms = lambda c, code: c.execute("SELECT payment_terms_days FROM customers WHERE code=?", (code,)).fetchone()[0]  # noqa: E731
+    assert (terms(ca, "C001"), terms(cb, "C001"), terms(cb, "C002")) == (30, 45, 60)
+    assert cb.execute("SELECT credit_policy FROM customers WHERE code='C003'").fetchone()[0] == "monitor"
+    assert cb.execute("""SELECT COUNT(*) FROM invoices i JOIN sales_orders o ON o.id=i.order_id JOIN customers c ON c.id=o.customer_id
+                         WHERE julianday(i.due_date) - julianday(i.invoice_date) <> c.payment_terms_days""").fetchone()[0] == 0

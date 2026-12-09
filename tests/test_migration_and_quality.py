@@ -81,7 +81,7 @@ def test_data_quality_detects_bad_rows(tmp_path):
     conn.execute("INSERT INTO order_lines(order_id,product_id,qty,unit_price_paise,line_total_paise) VALUES (1,99,1,500,500)")
     conn.commit()
     failed = {r["check"] for r in run_checks(conn) if r["failures"]}
-    assert {"FK: lines -> products", "invoiced/paid orders have an invoice"} <= failed
+    assert {"FK: lines -> products", "invoiced/partially_paid/paid orders have an invoice"} <= failed
 
 
 def test_reports_run_and_tie_out(migrated):

@@ -12,6 +12,7 @@ useful `msg` values: `webhook_attempt_failed`, `webhook_dead_lettered`, `inbound
   - `HTTP 401` after **1 attempt** (4xx are never retried): the shared signing secret differs. Root cause is configuration, not the network.
   - `HTTP 503` / `ConnectionError` after **N attempts**: the receiver was down longer than the backoff window (0.5s, 1s, 2s, 4s).
 - **Fix:** align `ERP_OUTBOUND_SECRET` with the receiver (or wait for the receiver to recover), then `replay_dead_letters(conn)` and run the dispatcher. The deterministic `Idempotency-Key` means the receiver ignores anything it already has.
+- **Related symptom:** `401 rejected: stale timestamp` on a correctly signed webhook means the sender's clock is more than 300 s off. Fix NTP on the sender; do not widen the tolerance.
 - **Prove it:** `tests/test_observability_incidents.py::test_incident_1_secret_mismatch_dead_letters_then_replay`.
 - **Prevent:** alert on `dead_letters_total > 0`; exchange secrets before go-live (deployment checklist, section 1).
 

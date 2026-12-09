@@ -23,3 +23,38 @@ def assert_production_config(env=None) -> None:
     bad = production_problems(env)
     if bad:
         raise RuntimeError("refusing to start in production with default values for: " + ", ".join(bad))
+
+
+# ---- per-customer business rules (payment terms, credit policy) ----
+DEFAULT_CUSTOMER_RULES = {"payment_terms_days": 30, "credit_policy": "enforce"}
+CREDIT_POLICIES = ("enforce", "monitor")
+
+
+def load_customer_rules(path) -> dict:
+    """Read a customer-rules file: {"defaults": {...}, "customers": {"C001": {...}}}. Missing file -> {}."""
+    import json
+    from pathlib import Path
+    p = Path(path)
+    if not p.exists():
+        return {}
+    cfg = json.loads(p.read_text())
+    for rules in [cfg.get("defaults", {}), *cfg.get("customers", {}).values()]:
+        validate_rules(rules)
+    return cfg
+
+
+def validate_rules(rules: dict) -> None:
+    unknown = set(rules) - set(DEFAULT_CUSTOMER_RULES)
+    if unknown:
+        raise ValueError(f"unknown customer rule(s): {sorted(unknown)}")
+    days = rules.get("payment_terms_days", 30)
+    if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 365:
+        raise ValueError(f"payment_terms_days must be an integer 0-365, got {days!r}")
+    if rules.get("credit_policy", "enforce") not in CREDIT_POLICIES:
+        raise ValueError(f"credit_policy must be one of {CREDIT_POLICIES}")
+
+
+def rules_for(cfg: dict | None, code: str) -> dict:
+    """Effective rules for one customer: built-in defaults < file defaults < that customer's entry."""
+    cfg = cfg or {}
+    return {**DEFAULT_CUSTOMER_RULES, **cfg.get("defaults", {}), **cfg.get("customers", {}).get(code.upper(), {})}

@@ -10,11 +10,13 @@ logger = get_logger("erp.workflow")
 TRANSITIONS = {
     "draft": {"approved", "cancelled"},
     "approved": {"invoiced", "cancelled"},
-    "invoiced": {"paid"},
+    "invoiced": {"partially_paid", "paid"},
+    "partially_paid": {"paid"},   # further partial payments keep the status; the final one moves it to paid
     "paid": set(),
     "cancelled": set(),
 }
-PAYMENT_TERMS_DAYS = 30
+DEFAULT_PAYMENT_TERMS_DAYS = 30   # used only when a customer has no value of their own
+OPEN_STATUSES = ("invoiced", "partially_paid")  # orders that still carry receivables
 
 
 class WorkflowError(Exception):
@@ -64,7 +66,7 @@ def open_ar_paise(conn, customer_id: int) -> int:
            FROM invoices i JOIN sales_orders o ON o.id = i.order_id
            LEFT JOIN (SELECT invoice_id, SUM(amount_paise) paid FROM payments GROUP BY invoice_id) p
                   ON p.invoice_id = i.id
-           WHERE o.customer_id = ? AND o.status = 'invoiced'""",
+           WHERE o.customer_id = ? AND o.status IN ('invoiced', 'partially_paid')""",
         (customer_id,),
     ).fetchone()[0]
 
@@ -82,10 +84,14 @@ def approve(conn, order_id: int, actor: str, today: date | None = None) -> dict:
     exposure = open_ar_paise(conn, cust["id"]) + order["total_paise"]
     if exposure > cust["credit_limit_paise"]:
         log(logger, "credit_check_failed", order_no=order["order_no"], customer=cust["code"],
-            exposure_paise=exposure, limit_paise=cust["credit_limit_paise"])
-        raise CreditLimitError(
-            f"credit limit exceeded for {cust['code']}: exposure {exposure / 100:.2f} > limit "
-            f"{cust['credit_limit_paise'] / 100:.2f}")
+            exposure_paise=exposure, limit_paise=cust["credit_limit_paise"], policy=cust["credit_policy"])
+        if cust["credit_policy"] == "monitor":
+            # per-customer policy: allow, but leave a trail for finance to review
+            audit(conn, "sales_order", order_id, "credit_limit_exceeded_allowed_by_policy", actor)
+        else:
+            raise CreditLimitError(
+                f"credit limit exceeded for {cust['code']}: exposure {exposure / 100:.2f} > limit "
+                f"{cust['credit_limit_paise'] / 100:.2f}")
     transition(conn, order_id, "approved", actor)
     return auto_invoice(conn, order_id, actor, today)
 
@@ -93,7 +99,8 @@ def approve(conn, order_id: int, actor: str, today: date | None = None) -> dict:
 def auto_invoice(conn, order_id: int, actor: str, invoice_date: date) -> dict:
     order = get_order(conn, order_id)
     inv_no = f"INV-{order['order_no']}"
-    due = invoice_date + timedelta(days=PAYMENT_TERMS_DAYS)
+    terms = conn.execute("SELECT payment_terms_days FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
+    due = invoice_date + timedelta(days=terms[0] if terms else DEFAULT_PAYMENT_TERMS_DAYS)
     cur = conn.execute(
         "INSERT INTO invoices(invoice_no, order_id, invoice_date, due_date, amount_paise) VALUES (?,?,?,?,?)",
         (inv_no, order_id, invoice_date.isoformat(), due.isoformat(), order["total_paise"]))
@@ -122,11 +129,44 @@ def apply_payment(conn, invoice_no: str, amount_paise: int, external_ref: str, p
         raise ValueError("payment exceeds invoice balance")
     cur = conn.execute("INSERT INTO payments(invoice_id, amount_paise, paid_at, external_ref) VALUES (?,?,?,?)",
                        (inv["id"], amount_paise, paid_at, external_ref))
-    status = "partially_paid"
     if paid_so_far + amount_paise == inv["amount_paise"]:
         transition(conn, inv["order_id"], "paid", actor)
         status = "paid"
         enqueue_event(conn, "invoice.paid", inv["id"], {"invoice_no": invoice_no, "paid_at": paid_at})
+    else:
+        status = "partially_paid"
+        if get_order(conn, inv["order_id"])["status"] == "invoiced":  # first partial payment moves the order
+            transition(conn, inv["order_id"], "partially_paid", actor)
     log(logger, "payment_applied", invoice_no=invoice_no, amount_paise=amount_paise,
         external_ref=external_ref, result=status)
     return {"duplicate": False, "payment_id": cur.lastrowid, "invoice_status": status}
+
+
+def create_order(conn, customer_code: str, lines: list[tuple[str, int]], actor: str, today: date | None = None) -> int:
+    """Create a draft order from (sku, qty) pairs priced from master data. Order numbers are allocated under the
+    write lock so concurrent callers cannot collide. Raises ValueError for an unknown customer / SKU / quantity.
+    The caller commits (or rolls back)."""
+    begin_write(conn)
+    cust = conn.execute("SELECT id FROM customers WHERE code=?", (customer_code.strip().upper(),)).fetchone()
+    if cust is None:
+        raise ValueError("unknown customer_code")
+    priced = []
+    for sku, qty in lines:
+        if qty <= 0:
+            raise ValueError("quantity must be positive")
+        p = conn.execute("SELECT id, unit_price_paise FROM products WHERE sku=?", (sku.strip().upper(),)).fetchone()
+        if p is None:
+            raise ValueError(f"unknown sku {sku}")
+        priced.append((p["id"], qty, p["unit_price_paise"], qty * p["unit_price_paise"]))
+    if not priced:
+        raise ValueError("order has no lines")
+    next_no = conn.execute("SELECT COALESCE(MAX(CAST(SUBSTR(order_no, 4) AS INTEGER)), 0) + 1 "
+                           "FROM sales_orders WHERE order_no LIKE 'SO-%'").fetchone()[0]
+    cur = conn.execute(
+        "INSERT INTO sales_orders(order_no, customer_id, order_date, total_paise, created_by) VALUES (?,?,?,?,?)",
+        (f"SO-{next_no:06d}", cust["id"], (today or date.today()).isoformat(), sum(x[3] for x in priced), actor))
+    oid = cur.lastrowid
+    conn.executemany("INSERT INTO order_lines(order_id, product_id, qty, unit_price_paise, line_total_paise)"
+                     " VALUES (?,?,?,?,?)", [(oid, *x) for x in priced])
+    audit(conn, "sales_order", oid, "create", actor)
+    return oid
